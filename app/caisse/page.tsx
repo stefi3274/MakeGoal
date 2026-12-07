@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import AdminAuth from '../../components/AdminAuth';
+import { analyserPapier, type LigneScan } from '../../lib/caisseScan';
 import { MISE_MIN, MISE_MAX, GAIN_MAX, SELECTIONS_MAX, MARCHES, calculerTicket, numeroAffiche, type Marche } from '../../lib/caisse';
 
 type OffreC = { id: string; match_id: string; marche: Marche; choix: string; libelle: string; cote: number };
@@ -20,11 +21,18 @@ export default function Caisse() {
   const [connecte, setConnecte] = useState(false);
   const [onglet, setOnglet] = useState<'ticket' | 'verifier'>('ticket');
   const [matchs, setMatchs] = useState<MatchC[]>([]);
+  const [aide, setAide] = useState('');
   const [panier, setPanier] = useState<OffreC[]>([]);
   const [mise, setMise] = useState('');
   const [message, setMessage] = useState('');
   const [occupe, setOccupe] = useState(false);
   const [ouvert, setOuvert] = useState<string | null>(null);
+
+  // Lecture d'un papier de pari (photo ou texte tapé)
+  const [papier, setPapier] = useState(false);
+  const [textePapier, setTextePapier] = useState('');
+  const [lignesScan, setLignesScan] = useState<LigneScan[]>([]);
+  const [lecture, setLecture] = useState(false);
 
   const [numero, setNumero] = useState('');
   const [code, setCode] = useState('');
@@ -39,9 +47,45 @@ export default function Caisse() {
   };
 
   const charger = async () => {
-    try { const j = await appel('/api/caisse-offres'); setMatchs(j.matchs); const toutes: OffreC[] = (j.matchs as MatchC[]).flatMap(m => m.offres); setPanier(p => p.flatMap(o => { const n = toutes.find(x => x.id === o.id); return n ? [n] : []; })); } catch (e) { setMessage('❌ ' + (e as Error).message); }
+    try { const j = await appel('/api/caisse-offres'); setMatchs(j.matchs); setAide(j.aide || ''); const toutes: OffreC[] = (j.matchs as MatchC[]).flatMap(m => m.offres); setPanier(p => p.flatMap(o => { const n = toutes.find(x => x.id === o.id); return n ? [n] : []; })); } catch (e) { setMessage('❌ ' + (e as Error).message); }
   };
   useEffect(() => { if (connecte) charger(); }, [connecte]);
+
+  // Réduit la photo (1600 px, JPEG) avant envoi : plus rapide et sous la limite de taille du serveur.
+  const reduirePhoto = (f: File) => new Promise<string>((ok, ko) => {
+    const url = URL.createObjectURL(f); const im = new Image();
+    im.onload = () => {
+      const r = Math.min(1, 1600 / Math.max(im.naturalWidth, im.naturalHeight));
+      const c = document.createElement('canvas'); c.width = Math.round(im.naturalWidth * r); c.height = Math.round(im.naturalHeight * r);
+      const g = c.getContext('2d'); if (!g) { URL.revokeObjectURL(url); return ko(new Error('Image illisible')); }
+      g.drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      ok(c.toDataURL('image/jpeg', 0.82).split(',')[1]);
+    };
+    im.onerror = () => { URL.revokeObjectURL(url); ko(new Error('Image illisible')); };
+    im.src = url;
+  });
+
+  // Applique le texte du papier : les lignes reconnues remplacent le ticket en cours (cotes lues dans la base, jamais sur le papier).
+  const appliquerPapier = (texte: string) => {
+    const r = analyserPapier(texte, matchs);
+    setLignesScan(r.lignes);
+    const ok = r.lignes.filter(l => l.statut === 'ok' && l.offre).map(l => l.offre as unknown as OffreC);
+    setPanier(ok.slice(0, SELECTIONS_MAX));
+    if (r.mise !== null && r.mise >= MISE_MIN && r.mise <= MISE_MAX) setMise(String(r.mise));
+    const pbs = r.lignes.length - ok.length;
+    setMessage(ok.length ? '✅ ' + ok.length + ' pari(s) ajouté(s) au ticket' + (pbs ? ', ' + pbs + ' ligne(s) à vérifier.' : '. Vérifiez avec le client avant d\'imprimer.') : '❌ Aucun pari reconnu. Corrigez le texte ou choisissez à la main.');
+  };
+
+  const scannerPhoto = async (f: File | undefined) => {
+    if (!f || lecture) return;
+    setLecture(true); setMessage('⏳ Lecture du papier...');
+    try {
+      const image = await reduirePhoto(f);
+      const j = await appel('/api/caisse-scan', { method: 'POST', body: JSON.stringify({ image, mime: 'image/jpeg' }) });
+      setTextePapier(j.texte); setPapier(true); appliquerPapier(j.texte);
+    } catch (e) { setMessage('❌ ' + (e as Error).message); setPapier(true); }
+    setLecture(false);
+  };
 
   const basculer = (o: OffreC) => setPanier(p => {
     if (p.some(x => x.id === o.id)) return p.filter(x => x.id !== o.id);
@@ -99,7 +143,32 @@ export default function Caisse() {
         {onglet === 'ticket' && (
           <div style={{ display: 'flex', gap: '16px', alignItems: 'flex-start', flexWrap: 'wrap' }}>
             <section style={{ flex: '2 1 480px', minWidth: 0 }}>
-              {!matchs.length && <p style={{ color: '#9ca3af' }}>Aucun match ouvert aux paris pour le moment.</p>}
+              <div style={{ background: '#1a1a1a', border: '1px solid #2a2a2a', borderRadius: '14px', padding: '12px', marginBottom: '12px' }}>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <label style={{ ...bouton(VIOLET), display: 'inline-block', opacity: lecture || !matchs.length ? 0.6 : 1, textAlign: 'center' }}>
+                    {lecture ? '⏳ Lecture...' : '📷 Scanner un papier'}
+                    <input type="file" accept="image/*" capture="environment" disabled={lecture || !matchs.length} style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; scannerPhoto(f); }} />
+                  </label>
+                  <button onClick={() => setPapier(!papier)} style={{ ...bouton('#2a2a2a') }}>✍️ {papier ? 'Masquer le texte' : 'Taper le texte du papier'}</button>
+                </div>
+                {papier && (
+                  <div style={{ marginTop: '10px' }}>
+                    <textarea value={textePapier} onChange={e => setTextePapier(e.target.value)} rows={5} placeholder={'Un pari par ligne :\nPSG - OM : 1\nArsenal ou nul\nReal - Barça plus de 2.5\nMise 500'} style={{ ...inputStyle, width: '100%', fontFamily: 'inherit', resize: 'vertical' }} />
+                    <button disabled={!textePapier.trim() || !matchs.length} onClick={() => appliquerPapier(textePapier)} style={{ ...bouton('#2563eb', true), marginTop: '8px', opacity: textePapier.trim() ? 1 : 0.5 }}>Analyser ce texte</button>
+                    {lignesScan.map((l, i) => {
+                      const bon = l.statut === 'ok';
+                      return (
+                        <div key={i} style={{ marginTop: '8px', padding: '8px 10px', borderRadius: '10px', border: '1px solid ' + (bon ? '#166534' : '#7f1d1d'), background: bon ? '#052e16' : '#2a1010', fontSize: '12px' }}>
+                          <div style={{ color: '#9ca3af' }}>« {l.texte} »</div>
+                          {bon && l.offre && l.match ? <div style={{ fontWeight: 700 }}>✔ {l.match.equipe1} - {l.match.equipe2} : {l.offre.libelle} @ {Number(l.offre.cote).toFixed(2)}</div> : <div style={{ color: '#fca5a5', fontWeight: 700 }}>⚠ {l.raison}</div>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              {!matchs.length && <p style={{ color: '#9ca3af' }}>Aucun match ouvert aux paris.</p>}
+              {!matchs.length && aide && <p style={{ color: '#fbbf24', fontSize: '13px' }}>{aide}</p>}
               {matchs.map(m => {
                 const ouv = ouvert === m.id || matchs.length === 1;
                 const choisie = panier.find(x => x.match_id === m.id);

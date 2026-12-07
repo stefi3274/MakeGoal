@@ -9,6 +9,7 @@ import { PromoDetails, PROMO_VIDE, LOT_VIDE, SPONSOR_VIDE, Lot, Sponsor, MAX_LOT
 import { listePays, drapeau as drapeauPays } from '../../../lib/formations';
 import { Visuel, TypeVisuel, MAX_VISUELS, LIBELLE_VISUEL, visuelsPublies } from '../../../lib/visuels';
 import { redimensionnerImage } from '../../../lib/images';
+import { RevuePresse, CitationPresse, MAX_CITATIONS, SOUS_TITRE_DEFAUT, revuePossible, citationsValides, parserCitations, genererRevuePresse } from '../../../lib/revuePresse';
 import { extraireLieu, adversaireAGauche } from '../../../lib/lieu';
 import { cleEquipe, visuelEquipe, equipesDistinctes, ecussonsUtiles } from '../../../lib/ecussons';
 import { NominationsDetails, NOMINATIONS_VIDE, NOMINE_VIDE, Nomine, MAX_NOMINES, categoriesNomination, parserNominations, nominesPublies } from '../../../lib/nominations';
@@ -79,6 +80,7 @@ type Article = {
   quarts_temps: QuartTemps[] | null;
   parcours: Parcours | null;
   declaration: Declaration | null;
+  revue_presse: RevuePresse | null;
   invitation_concours: InvitationConcours | null;
   gagnants: Gagnants | null;
   stats_joueur: { mode: string; poste: string; nbMatchs: string | null; periode?: Periode | null; competitions?: string[] | null; joueurs: StatJoueur[] } | null;
@@ -232,6 +234,37 @@ export default function AdminMedia() {
   const [dCitation, setDCitation] = useState('');
   const [dContexte, setDContexte] = useState('');
   const [dTexteColle, setDTexteColle] = useState('');
+
+  // Revue de presse
+  const [rpMatch, setRpMatch] = useState('');
+  const [rpSousTitre, setRpSousTitre] = useState(SOUS_TITRE_DEFAUT);
+  const [rpPhoto, setRpPhoto] = useState('');
+  const [rpCitations, setRpCitations] = useState<CitationPresse[]>([{ source: '', texte: '' }]);
+  const [rpTexteColle, setRpTexteColle] = useState('');
+  const [rpUpload, setRpUpload] = useState(false);
+  const [rpApercu, setRpApercu] = useState<string | null>(null);
+  const [rpApercuEnCours, setRpApercuEnCours] = useState(false);
+  const rpCourant = (): RevuePresse => ({ match: rpMatch.trim(), sousTitre: rpSousTitre.trim() || SOUS_TITRE_DEFAUT, photo: rpPhoto, citations: citationsValides({ match: '', sousTitre: '', photo: '', citations: rpCitations }) });
+  const uploadPhotoRevue = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]; e.target.value = '';
+    if (!file) return;
+    setRpUpload(true); setMessage('');
+    try {
+      const png = file.type === 'image/png'; // un PNG détouré garde sa transparence (halo menthe autour du joueur)
+      const blob = await redimensionnerImage(file, 1100, png);
+      const nom = 'revue-' + Date.now() + (png ? '.png' : '.jpg');
+      const { error } = await supabase.storage.from('articles').upload(nom, blob, { contentType: png ? 'image/png' : 'image/jpeg' });
+      if (error) { setMessage('❌ Image : ' + error.message); setRpUpload(false); return; }
+      setRpPhoto(supabase.storage.from('articles').getPublicUrl(nom).data.publicUrl);
+    } catch (err) { setMessage('❌ Image : ' + (err instanceof Error ? err.message : 'erreur')); }
+    setRpUpload(false);
+  };
+  const apercuRevue = async () => {
+    setRpApercuEnCours(true); setMessage('');
+    try { const b = await genererRevuePresse(rpCourant()); setRpApercu(prev => { if (prev) URL.revokeObjectURL(prev); return URL.createObjectURL(b); }); }
+    catch (err) { setMessage('❌ ' + (err instanceof Error ? err.message : 'erreur')); }
+    setRpApercuEnCours(false);
+  };
 
   const [gTitreTirage, setGTitreTirage] = useState('');
   const [gGagnants, setGGagnants] = useState<Gagnant[]>([{ nom: '', prix: '' }]);
@@ -866,10 +899,10 @@ export default function AdminMedia() {
     if (photoEnCours) return;
     setPhotoEnCours(a.id);
     try {
-      const blob = await genererFichePhoto(a);
+      const blob = revuePossible(a.revue_presse) ? await genererRevuePresse(a.revue_presse as RevuePresse) : await genererFichePhoto(a);
       const url = URL.createObjectURL(blob);
       const l = document.createElement('a');
-      l.href = url; l.download = 'makegoal-' + slugify(a.titre) + '-photo.png';
+      l.href = url; l.download = 'makegoal-' + slugify(a.titre) + (revuePossible(a.revue_presse) ? '.png' : '-photo.png');
       document.body.appendChild(l); l.click(); l.remove();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (err) {
@@ -1099,6 +1132,7 @@ export default function AdminMedia() {
     setPTexteColle('');
     setDNom(''); setDPays(''); setDFonction(''); setDCitation(''); setDContexte('');
     setDTexteColle('');
+    setRpMatch(''); setRpSousTitre(SOUS_TITRE_DEFAUT); setRpPhoto(''); setRpCitations([{ source: '', texte: '' }]); setRpTexteColle(''); setRpApercu(null);
     setIcTitreConcours(''); setIcLots(''); setIcSlogan('VOTE. FÈ PWEN. RETIRE LAJAN.'); setIcTexteMatchs('');
   };
 
@@ -1124,7 +1158,7 @@ export default function AdminMedia() {
     const dd = { ...DETAILS_VIDES, ...(a.distinction_details || {}) };
     setDistEquipe(dd.equipe || ''); setDistChampionnat(dd.championnat || ''); setDistPeriode(dd.periode || ''); setDistPhoto(dd.photo || ''); setDistPays(dd.pays || '');
     setPubActif(a.pub_actif || false); setPubNom(a.pub_nom || ''); setPubLogo(a.pub_logo || ''); setPubLien(a.pub_lien || '');
-    if (a.pub_actif && !(a.elimination && a.elimination.rencontres?.length) && !(a.confrontations && a.confrontations.matchs?.length) && !(a.derniers_matchs && a.derniers_matchs.matchs?.length) && !(a.bilan_historique && a.bilan_historique.equipe1) && !(a.journee_resultats && a.journee_resultats.matchs?.length) && !(a.nominations && a.nominations.nomines?.length) && !(a.promo && a.promo.lots?.length) && !(a.mini_quizz && miniQuestionsPubliees(a.mini_quizz.questions).length) && !a.formation && !a.classement_type && !a.distinction_type && !a.pays1 && !a.equipe1 && !a.ligue && !(a.matchs_jour && a.matchs_jour.length) && !a.resultat_details && !(a.quarts_temps && a.quarts_temps.length) && !(a.stats_joueur && a.stats_joueur.joueurs?.length) && !(a.parcours && a.parcours.adversaires?.length) && !(a.declaration && a.declaration.citation) && !(a.gagnants && a.gagnants.gagnants?.length)) setModePost('sponsorise');
+    if (a.pub_actif && !(a.elimination && a.elimination.rencontres?.length) && !(a.confrontations && a.confrontations.matchs?.length) && !(a.derniers_matchs && a.derniers_matchs.matchs?.length) && !(a.bilan_historique && a.bilan_historique.equipe1) && !(a.journee_resultats && a.journee_resultats.matchs?.length) && !(a.nominations && a.nominations.nomines?.length) && !(a.promo && a.promo.lots?.length) && !(a.mini_quizz && miniQuestionsPubliees(a.mini_quizz.questions).length) && !a.formation && !a.classement_type && !a.distinction_type && !a.pays1 && !a.equipe1 && !a.ligue && !(a.matchs_jour && a.matchs_jour.length) && !a.resultat_details && !(a.quarts_temps && a.quarts_temps.length) && !(a.stats_joueur && a.stats_joueur.joueurs?.length) && !(a.parcours && a.parcours.adversaires?.length) && !(a.declaration && a.declaration.citation) && !(a.revue_presse && a.revue_presse.citations?.length) && !(a.gagnants && a.gagnants.gagnants?.length)) setModePost('sponsorise');
     else if (a.mini_quizz && miniQuestionsPubliees(a.mini_quizz.questions).length) setModePost('miniquizz');
     else if (a.promo && a.promo.lots?.length) setModePost('promo');
     else if (a.nominations && a.nominations.nomines?.length) setModePost('nominations');
@@ -1141,6 +1175,7 @@ export default function AdminMedia() {
     else if ((a.resultat_details && (a.resultat_details.buts?.length || a.resultat_details.rouges?.length || a.resultat_details.jaunes?.length)) || (a.quarts_temps && a.quarts_temps.length)) setModePost('resultat');
     else if (a.parcours && a.parcours.adversaires?.length) setModePost('parcours');
     else if (a.declaration && a.declaration.citation) setModePost('declaration');
+    else if (a.revue_presse && a.revue_presse.citations?.length) setModePost('revue');
     else if (a.gagnants && a.gagnants.gagnants?.length) setModePost('gagnants');
     else if (a.pays1 || a.equipe1 || a.ligue) setModePost('match');
     else setModePost('simple');
@@ -1175,6 +1210,13 @@ export default function AdminMedia() {
     } else {
       setDNom(''); setDPays(''); setDFonction(''); setDCitation(''); setDContexte('');
     }
+    if (a.revue_presse) {
+      setRpMatch(a.revue_presse.match || ''); setRpSousTitre(a.revue_presse.sousTitre || SOUS_TITRE_DEFAUT); setRpPhoto(a.revue_presse.photo || '');
+      setRpCitations(a.revue_presse.citations?.length ? a.revue_presse.citations : [{ source: '', texte: '' }]);
+    } else {
+      setRpMatch(''); setRpSousTitre(SOUS_TITRE_DEFAUT); setRpPhoto(''); setRpCitations([{ source: '', texte: '' }]);
+    }
+    setRpTexteColle(''); setRpApercu(null);
     if (a.gagnants && a.gagnants.gagnants?.length) {
       setGTitreTirage(a.gagnants.titreTirage || '');
       setGGagnants(a.gagnants.gagnants);
@@ -1359,6 +1401,7 @@ export default function AdminMedia() {
       else if (modePost === 'onze' && formation) titreFinal = onzeDetails.categorie ? (onzeDetails.categorie + (onzeDetails.competition ? ' — ' + onzeDetails.competition : '') + (onzeDetails.periode ? ' ' + onzeDetails.periode : '')) : 'Onze type — ' + formation;
       else if (modePost === 'parcours' && pEquipe) titreFinal = 'Parcours — ' + pEquipe;
       else if (modePost === 'declaration' && dNom) titreFinal = 'Déclaration — ' + dNom;
+      else if (modePost === 'revue' && rpMatch.trim()) titreFinal = 'Revue de presse — ' + rpMatch.trim();
       else if (modePost === 'gagnants' && gTitreTirage) titreFinal = gTitreTirage;
       else if (modePost === 'invitation' && icTitreConcours) titreFinal = 'Invitation — ' + icTitreConcours;
       else titreFinal = 'Post MakeGoal — ' + new Date().toLocaleDateString('fr-FR');
@@ -1398,6 +1441,7 @@ export default function AdminMedia() {
       quarts_temps: modePost === 'resultat' && sportForm === 'basketball' ? resQuarts.filter(q=>q.score1!=='' && q.score2!=='') : null,
       parcours: modePost === 'parcours' ? { equipe: pEquipe, competition: pCompetition, poule: pPoule, adversaires: pAdversaires.filter(a=>a.nom) } : null,
       declaration: modePost === 'declaration' ? { nom: dNom, fonction: dFonction, citation: dCitation, contexte: dContexte, pays: dPays.trim() } : null,
+      revue_presse: modePost === 'revue' ? rpCourant() : null,
       gagnants: modePost === 'gagnants' ? { titreTirage: gTitreTirage, gagnants: gGagnants.filter(g => g.nom) } : null,
       invitation_concours: modePost === 'invitation' ? {
         titreConcours: icTitreConcours, lots: icLots, slogan: icSlogan,
@@ -1555,6 +1599,7 @@ export default function AdminMedia() {
                     <optgroup label="Distinctions & citations">
                       <option value="distinction">🏆 Distinction</option>
                       <option value="declaration">🎤 Déclaration</option>
+                      <option value="revue">📰 Revue de presse</option>
                       <option value="invitation">🏆 Invitation Concours</option>
                       <option value="gagnants">🎉 Gagnants &amp; primes</option>
                     </optgroup>
@@ -1782,6 +1827,47 @@ export default function AdminMedia() {
                 </div>
                 <textarea value={dCitation} onChange={e => setDCitation(e.target.value)} rows={5} placeholder="Le texte de la déclaration, entre guillemets ou non..." style={{...inputStyle,marginBottom:'14px',lineHeight:'1.5'}}/>
                 <input value={dContexte} onChange={e => setDContexte(e.target.value)} placeholder="Contexte (optionnel, ex: Conférence d'avant-match)" style={inputStyle}/>
+              </div>
+            )}
+
+            {type === 'post' && modePost === 'revue' && (
+              <div style={sectionStyle}>
+                <label style={labelStyle}>📰 Revue de presse</label>
+                <p style={{fontSize:'11px',color:'#6b7280',margin:'0 0 14px'}}>Une photo au centre et jusqu'à {MAX_CITATIONS} citations de médias ou de personnalités. Image beige, noir et vert menthe, téléchargeable.</p>
+                <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'8px',marginBottom:'14px'}}>
+                  <input value={rpMatch} onChange={e => setRpMatch(e.target.value)} placeholder="Match ou sujet (ex: Athletic 1-1 Real Madrid)" style={inputStyle}/>
+                  <input value={rpSousTitre} onChange={e => setRpSousTitre(e.target.value)} placeholder="Sous-titre" style={inputStyle}/>
+                </div>
+                <p style={{fontSize:'11px',color:'#6b7280',margin:'0 0 6px',fontWeight:700}}>Photo du centre (idéal : PNG détouré, sans fond)</p>
+                <div style={{display:'flex',alignItems:'center',gap:'12px',marginBottom:'16px'}}>
+                  {rpPhoto && <img src={rpPhoto} alt="" style={{width:'60px',height:'80px',objectFit:'cover',borderRadius:'8px',border:'1px solid #333'}}/>}
+                  <label style={{padding:'10px 18px',borderRadius:'999px',background:VIOLET,color:'#fff',fontWeight:700,fontSize:'13px',cursor:'pointer'}}>
+                    {rpUpload ? '⏳ Envoi...' : rpPhoto ? '🔄 Changer la photo' : '📷 Choisir la photo'}
+                    <input type="file" accept="image/*" onChange={uploadPhotoRevue} disabled={rpUpload} style={{display:'none'}}/>
+                  </label>
+                  {rpPhoto && <button type="button" onClick={() => setRpPhoto('')} style={{background:'none',border:'none',color:'#ef4444',cursor:'pointer',fontSize:'13px'}}>Retirer</button>}
+                </div>
+                <p style={{fontSize:'11px',color:'#6b7280',margin:'0 0 6px',fontWeight:700}}>Coller les citations (une par ligne : Source : "texte")</p>
+                <textarea value={rpTexteColle} onChange={e => setRpTexteColle(e.target.value)} rows={5} placeholder={'Mundo Deportivo : "Tchouaméni pointé du doigt après son rouge."\nCadena SER : "Vinícius n\'a pas à afficher son agacement."\nJosé Mourinho : "Beaucoup préfèrent vivre dans cette paix pourrie."'} style={{...inputStyle,marginBottom:'8px',fontFamily:'monospace',fontSize:'13px'}}/>
+                <button type="button" onClick={() => { const c = parserCitations(rpTexteColle); if (!c.length) { setMessage('❌ Format non reconnu. Une citation par ligne : Source : "texte".'); return; } setRpCitations(c); setMessage('✅ ' + c.length + ' citation(s) reconnue(s).'); }} style={{padding:'10px 20px',borderRadius:'999px',border:'none',cursor:'pointer',fontWeight:700,fontSize:'13px',background:VIOLET,color:'#fff',marginBottom:'16px'}}>🔍 Analyser le texte</button>
+                <p style={{fontSize:'11px',color:'#6b7280',margin:'0 0 8px',fontWeight:700}}>Citations ({rpCitations.length}/{MAX_CITATIONS})</p>
+                {rpCitations.map((c, i) => (
+                  <div key={i} style={{display:'flex',gap:'8px',marginBottom:'8px',alignItems:'flex-start'}}>
+                    <input value={c.source} onChange={e => setRpCitations(p => p.map((x, k) => k === i ? { ...x, source: e.target.value } : x))} placeholder="Source (ex: Mundo Deportivo)" style={{...inputStyle,flex:1,padding:'8px'}}/>
+                    <textarea value={c.texte} onChange={e => setRpCitations(p => p.map((x, k) => k === i ? { ...x, texte: e.target.value } : x))} rows={2} placeholder="Citation" style={{...inputStyle,flex:2,padding:'8px'}}/>
+                    <button type="button" onClick={() => setRpCitations(p => p.length > 1 ? p.filter((_, k) => k !== i) : [{ source: '', texte: '' }])} style={{background:'none',border:'none',color:'#ef4444',cursor:'pointer',fontSize:'15px'}}>🗑️</button>
+                  </div>
+                ))}
+                {rpCitations.length < MAX_CITATIONS && <button type="button" onClick={() => setRpCitations(p => [...p, { source: '', texte: '' }])} style={{padding:'8px 16px',borderRadius:'999px',border:'1px dashed #555',background:'transparent',color:'#d1d5db',cursor:'pointer',fontWeight:700,fontSize:'12px',marginBottom:'14px'}}>+ Ajouter une citation</button>}
+                <div>
+                  <button type="button" onClick={apercuRevue} disabled={rpApercuEnCours || !revuePossible(rpCourant())} style={{padding:'10px 20px',borderRadius:'999px',border:'none',cursor:'pointer',fontWeight:700,fontSize:'13px',background:'#10b981',color:'#fff',opacity:revuePossible(rpCourant()) ? 1 : 0.5}}>{rpApercuEnCours ? '⏳ Création...' : '👁️ Aperçu de l\'image'}</button>
+                </div>
+                {rpApercu && (
+                  <div style={{marginTop:'14px'}}>
+                    <img src={rpApercu} alt="Aperçu" style={{width:'100%',maxWidth:'420px',borderRadius:'10px',border:'1px solid #333'}}/>
+                    <a href={rpApercu} download="makegoal-revue-de-presse.png" style={{display:'inline-block',marginTop:'8px',padding:'10px 20px',borderRadius:'999px',background:VIOLET,color:'#fff',fontWeight:700,fontSize:'13px',textDecoration:'none'}}>⬇️ Télécharger l'image</a>
+                  </div>
+                )}
               </div>
             )}
 
@@ -2814,7 +2900,7 @@ export default function AdminMedia() {
                   <button onClick={() => togglePublie(a)} style={{padding:'6px 12px',borderRadius:'999px',border:'none',cursor:'pointer',fontWeight:700,fontSize:'11px',background:a.publie?'#10b981':'#374151',color:'#fff'}}>{a.publie ? '✓ Publié' : 'Brouillon'}</button>
                   {a.type === 'post' && a.categorie === 'Ponctuel' && <button onClick={() => relancer(a)} style={{padding:'6px 12px',borderRadius:'999px',border:'2px solid #f59e0b',background:'transparent',color:'#f59e0b',cursor:'pointer',fontWeight:700,fontSize:'11px'}}>🔄 Relancer</button>}
                   {a.type === 'post' && <button onClick={() => lancerVideo(a)} style={{padding:'6px 12px',borderRadius:'999px',border:'2px solid #10b981',background:'transparent',color:'#10b981',cursor:'pointer',fontWeight:700,fontSize:'11px'}}>🎬 Vidéo</button>}
-                  {a.type === 'post' && fichePhotoPossible(a) && <button onClick={() => telechargerPhoto(a)} disabled={photoEnCours === a.id} style={{padding:'6px 12px',borderRadius:'999px',border:'2px solid #10b981',background:'transparent',color:'#10b981',cursor:'pointer',fontWeight:700,fontSize:'11px',opacity:photoEnCours === a.id ? 0.5 : 1}}>{photoEnCours === a.id ? '⏳ Photo…' : '🖼️ Photo'}</button>}
+                  {a.type === 'post' && (fichePhotoPossible(a) || revuePossible(a.revue_presse)) && <button onClick={() => telechargerPhoto(a)} disabled={photoEnCours === a.id} style={{padding:'6px 12px',borderRadius:'999px',border:'2px solid #10b981',background:'transparent',color:'#10b981',cursor:'pointer',fontWeight:700,fontSize:'11px',opacity:photoEnCours === a.id ? 0.5 : 1}}>{photoEnCours === a.id ? '⏳ Photo…' : '🖼️ Photo'}</button>}
                   <button onClick={() => editerArticle(a)} style={{padding:'6px 12px',borderRadius:'999px',border:'2px solid '+VIOLET,background:'transparent',color:VIOLET,cursor:'pointer',fontWeight:700,fontSize:'11px'}}>✏️</button>
                   <button onClick={() => supprimer(a.id)} style={{padding:'6px 12px',borderRadius:'999px',border:'2px solid #ef4444',background:'transparent',color:'#ef4444',cursor:'pointer',fontWeight:700,fontSize:'11px'}}>🗑️</button>
                 </div>

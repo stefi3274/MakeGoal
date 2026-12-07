@@ -30,6 +30,7 @@ export default async function Image({ params }: { params: Promise<{ id: string }
   else if (post?.distinction_type) banniere = 'DISTINCTION';
   else if (post?.stats_joueur?.joueurs?.length) banniere = post.stats_joueur.mode === 'comparaison' ? 'COMPARAISON JOUEURS' : 'STATS JOUEUR';
   else if (post?.matchs_jour?.length) banniere = 'MATCHS DU JOUR';
+  else if (post?.revue_presse?.citations?.length) banniere = 'REVUE DE PRESSE';
 
   const aScore = post?.equipe1 && post?.equipe2;
 

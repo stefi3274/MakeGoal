@@ -7,6 +7,7 @@ import { useAuth } from '../../../lib/auth';
 import Header from '../../../components/Header';
 import Footer from '../../../components/Footer';
 import { SPORT_COULEURS, Sport } from '../../../lib/sport';
+import { genererRevuePresse, revuePossible, type RevuePresse } from '../../../lib/revuePresse';
 import { groupesPourPeriode, periodeAvecAdversaire, libellePeriode, Periode, colonnesActives, nomsColonnes, valeurColonne, aValeurColonne } from '../../../lib/statsJoueur';
 import { ligneContexte } from '../../../lib/distinctions';
 import { Visuel, visuelsPublies } from '../../../lib/visuels';
@@ -94,6 +95,7 @@ type Post = {
   quarts_temps: { quart: string; score1: string; score2: string }[] | null;
   parcours: { equipe: string; competition: string; poule: string; adversaires: { nom: string; date: string; label: string; scoreEquipe: string; scoreAdversaire: string; exterieur?: boolean }[] } | null;
   declaration: { nom: string; fonction: string; citation: string; contexte: string; pays?: string } | null;
+  revue_presse: RevuePresse | null;
   invitation_concours: { titreConcours: string; lots: string; slogan: string; matchs: { equipe1: string; equipe2: string }[] } | null;
   gagnants: { titreTirage: string; gagnants: { nom: string; prix: string }[] } | null;
   stats_joueur: { mode: string; poste: string; nbMatchs: string | null; periode?: { type: string; libelle: string; competition?: string } | null; competitions?: string[] | null; joueurs: { nom: string; equipe: string; adversaire?: string; photo?: string; pays?: string; valeurs: Record<string, string> }[] } | null;
@@ -140,6 +142,10 @@ export default function PostPage() {
     setTimeout(() => setLienCopie(false), 2000);
   };
   const cardRef = useRef<HTMLDivElement>(null);
+  // Revue de presse : image générée dans le navigateur (PNG 1080 x 1440), affichée et téléchargée telle quelle.
+  const [revueUrl, setRevueUrl] = useState<string | null>(null);
+  const [revueErreur, setRevueErreur] = useState('');
+  const revueBlobRef = useRef<Blob | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [likes, setLikes] = useState(0);
   const [likedByMe, setLikedByMe] = useState(false);
@@ -148,6 +154,18 @@ export default function PostPage() {
   const [partageMsg, setPartageMsg] = useState('');
 
   useEffect(() => { if (id) charger(); }, [id]);
+  useEffect(() => {
+    const rp = post?.revue_presse;
+    if (!rp || !revuePossible(rp)) return;
+    let annule = false; let url: string | null = null;
+    genererRevuePresse(rp).then(b => { if (annule) return; revueBlobRef.current = b; url = URL.createObjectURL(b); setRevueUrl(url); })
+      .catch(() => { if (!annule) setRevueErreur('Image indisponible pour le moment.'); });
+    return () => { annule = true; if (url) URL.revokeObjectURL(url); };
+  }, [post?.revue_presse]);
+  const telechargerRevue = () => {
+    if (!revueUrl) return;
+    const l = document.createElement('a'); l.href = revueUrl; l.download = 'makegoal-revue-de-presse.png'; document.body.appendChild(l); l.click(); l.remove();
+  };
 
   const charger = async () => {
     const { data } = await supabase.from('articles').select('*').eq('id', id).eq('publie', true).single();
@@ -258,6 +276,7 @@ export default function PostPage() {
     <div style={{minHeight:'100vh',background:'#fff',fontFamily:'sans-serif'}}><Header /><main style={{maxWidth:'700px',margin:'0 auto',padding:'48px 24px',textAlign:'center'}}><h1 style={{fontWeight:900,fontSize:'24px'}}>Post introuvable</h1><a href="/" style={{color:VIOLET,fontWeight:600}}>← Accueil</a></main><Footer /></div>
   );
 
+  const revue = revuePossible(post.revue_presse);
   const dims = format === 'carre' ? { width: 540, height: 540 } : { width: 400, minHeight: 640 };
   const couleurSport = SPORT_COULEURS[(post.sport as Sport) || 'football'].primaire;
   // Écussons des équipes du match (affichés dans l'en-tête), le reste va dans le bandeau.
@@ -296,6 +315,7 @@ export default function PostPage() {
     if (post.matchs_jour?.length) return { label: 'MATCHS DU JOUR', couleur: couleurSport };
     if (post.parcours?.adversaires?.length) return { label: 'PARCOURS', couleur: '#6366f1' };
     if (post.declaration?.citation) return { label: 'DÉCLARATION', couleur: '#0ea5e9' };
+    if (revue) return { label: 'REVUE DE PRESSE', couleur: '#2ee6a6' };
     if (post.gagnants?.gagnants?.length) return { label: 'GAGNANTS', couleur: '#eab308' };
     return null;
   })();
@@ -318,12 +338,17 @@ export default function PostPage() {
 
         <a href="/" style={{color:VIOLET,fontSize:'14px',textDecoration:'none',fontWeight:600,display:'inline-block',marginBottom:'20px'}}>← Retour</a>
 
-        <div style={{display:'flex',gap:'8px',marginBottom:'20px',justifyContent:'center'}}>
+        <div style={{display:revue ? 'none' : 'flex',gap:'8px',marginBottom:'20px',justifyContent:'center'}}>
           <button onClick={() => setFormat('carre')} style={{padding:'10px 20px',borderRadius:'999px',border:'none',cursor:'pointer',fontWeight:700,fontSize:'13px',background:format==='carre'?VIOLET:'#e5e7eb',color:format==='carre'?'#fff':'#374151'}}>⬜ Carré</button>
           <button onClick={() => setFormat('vertical')} style={{padding:'10px 20px',borderRadius:'999px',border:'none',cursor:'pointer',fontWeight:700,fontSize:'13px',background:format==='vertical'?VIOLET:'#e5e7eb',color:format==='vertical'?'#fff':'#374151'}}>📱 Vertical</button>
         </div>
 
-        <div style={{display:'flex',justifyContent:'center',marginBottom:'24px'}}>
+        {revue && (
+          <div style={{display:'flex',justifyContent:'center',marginBottom:'24px'}}>
+            {revueUrl ? <img src={revueUrl} alt={post.titre || 'Revue de presse'} style={{width:'100%',maxWidth:'460px',borderRadius:'12px',boxShadow:'0 4px 24px rgba(0,0,0,.15)'}}/> : <p style={{color:'#9ca3af'}}>{revueErreur || 'Création de l\'image…'}</p>}
+          </div>
+        )}
+        <div style={{display:revue ? 'none' : 'flex',justifyContent:'center',marginBottom:'24px'}}>
           <div ref={cardRef} style={{
             width: dims.width + 'px', height: format==='carre' ? dims.height + 'px' : undefined, minHeight: format==='vertical' ? dims.minHeight + 'px' : undefined,
             background:'#ffffff', border:'1px solid #eee',
@@ -1172,7 +1197,7 @@ export default function PostPage() {
         </div>
 
         <div style={{textAlign:'center',marginBottom:'32px'}}>
-          <button onClick={telecharger} disabled={downloading} style={{
+          <button onClick={revue ? telechargerRevue : telecharger} disabled={revue ? !revueUrl : downloading} style={{
             background:VIOLET, color:'#fff', border:'none', padding:'14px 32px',
             borderRadius:'999px', fontWeight:700, fontSize:'15px', cursor:'pointer'
           }}>

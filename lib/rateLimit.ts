@@ -52,6 +52,14 @@ export const limiteAdminCaisse = new Ratelimit({
   redis, limiter: Ratelimit.slidingWindow(90, '1 m'), prefix: 'limite:caisse-admin'
 });
 
+// Lecture de papiers par photo : limites serrées pour rester dans le quota gratuit du service de lecture.
+export const limiteScanMinute = new Ratelimit({
+  redis, limiter: Ratelimit.slidingWindow(6, '1 m'), prefix: 'limite:caisse-scan'
+});
+export const limiteScanJour = new Ratelimit({
+  redis, limiter: Ratelimit.fixedWindow(150, '1 d'), prefix: 'limite:caisse-scan-jour'
+});
+
 export const limiteChat = new Ratelimit({
   redis, limiter: Ratelimit.slidingWindow(12, '1 m'), prefix: 'limite:chat'
 });

@@ -1,7 +1,7 @@
 import { randomBytes } from 'crypto';
 import { supabaseAdmin, authentifier, estReponse, journal, sansPlanter } from '../../../lib/caisseServeur';
 import { limiteCaisse, limiteVerifTicket, verifierLimite } from '../../../lib/rateLimit';
-import { MISE_MIN, MISE_MAX, GAIN_MAX, SELECTIONS_MAX, calculerTicket, codeDepuisOctets, lireNumero } from '../../../lib/caisse';
+import { FERMETURE_MINUTES, MISE_MIN, MISE_MAX, GAIN_MAX, SELECTIONS_MAX, calculerTicket, codeDepuisOctets, lireNumero } from '../../../lib/caisse';
 
 // Création d'un ticket. Les cotes et libellés sont TOUJOURS relus en base : on ne fait jamais confiance au navigateur.
 export async function POST(request: Request) { return sansPlanter(() => traiterPost(request)); }
@@ -30,7 +30,7 @@ async function traiterPost(request: Request): Promise<Response> {
   const maintenant = Date.now();
   for (const o of offres as { match_id: string }[]) {
     const m = parId.get(o.match_id);
-    if (!m || new Date(m.date_match).getTime() <= maintenant) return Response.json({ error: 'Un match a déjà commencé : sélection refusée.' }, { status: 409 });
+    if (!m || new Date(m.date_match).getTime() <= maintenant + FERMETURE_MINUTES * 60000) return Response.json({ error: FERMETURE_MINUTES > 0 ? 'Un match commence dans moins de ' + FERMETURE_MINUTES + ' minutes : paris fermés pour ce match.' : 'Un match a déjà commencé : paris fermés pour ce match.' }, { status: 409 });
   }
 
   const { coteTotale, gain } = calculerTicket(mise, (offres as { cote: number }[]).map(o => Number(o.cote)));

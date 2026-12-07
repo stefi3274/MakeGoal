@@ -90,3 +90,17 @@ export function offresDuLot(c: CotesLot): { marche: '1x2' | 'dc' | 'ou'; choix: 
 export const JOURS_VISIBILITE = 3;
 export const matchVisibleCaisse = (dateMatch: string, maintenant: number = Date.now()) =>
   new Date(dateMatch).getTime() + JOURS_VISIBILITE * 86400000 > maintenant;
+
+// Un match saisi dans « Admin > Matchs » avec ses cotes 1 / X / 2 devient pariable en caisse :
+// renvoie les offres à créer (1X2, double chance calculée, plus/moins 2.5 si présents), ou [] si les cotes sont absentes ou invalides.
+export type MatchAvecCotes = { cote_1: number | null; cote_x: number | null; cote_2: number | null; cote_plus2_5?: number | null; cote_moins2_5?: number | null };
+const coteValide = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 1.01 && n <= 1000;
+export function offresDepuisMatch(m: MatchAvecCotes): { marche: '1x2' | 'dc' | 'ou'; choix: string; cote: number }[] {
+  const c1 = m.cote_1 === null ? null : Number(m.cote_1), cx = m.cote_x === null ? null : Number(m.cote_x), c2 = m.cote_2 === null ? null : Number(m.cote_2);
+  if (!coteValide(c1) || !coteValide(cx) || !coteValide(c2)) return [];
+  const ou: CotesLot['ou'] = [];
+  const p = m.cote_plus2_5 == null ? null : Number(m.cote_plus2_5), mo = m.cote_moins2_5 == null ? null : Number(m.cote_moins2_5);
+  if (coteValide(p)) ou.push({ sens: 'over', ligne: '2.5', cote: p });
+  if (coteValide(mo)) ou.push({ sens: 'under', ligne: '2.5', cote: mo });
+  return offresDuLot({ c1, cx, c2, ou });
+}

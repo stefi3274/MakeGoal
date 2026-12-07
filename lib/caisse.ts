@@ -13,6 +13,8 @@ export const MISE_MAX = 1000;
 export const PAIEMENT_CAISSIER_MAX = 100000; // au-dessus : paiement par un administrateur seulement
 export const GAIN_MAX = 1000000;
 export const SELECTIONS_MAX = 20;
+export const FERMETURE_MINUTES = 0; // les paris restent ouverts jusqu'au coup d'envoi (mettre par exemple 5 pour fermer 5 minutes avant)
+export const OUVERTURE_AUTO_JOURS = 14; // un match d'Admin Matchs avec cotes s'ouvre seul à 14 jours du coup d'envoi
 export const VALIDITE_JOURS = 30; // délai pour réclamer un gain après le dernier match
 
 export const MARCHES: Record<Marche, { label: string; auto: boolean }> = {
