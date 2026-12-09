@@ -1,14 +1,15 @@
 // Collage en lot des résultats. Une ligne par match :
 //   Equipe1 - Equipe2 - 2-1            (score final)
 //   Equipe1 - Equipe2 - 2-1 (1-0)      (score final + mi-temps)
+//   Equipe1 - Equipe2 - 2-1 (1-0) c11  (… + nombre total de corners, optionnel)
 // Fonctions pures, sans accès base de données.
 
-export type ResultatMatch = { equipe1: string; equipe2: string; ftH: number; ftA: number; htH: number | null; htA: number | null; ligne: number };
+export type ResultatMatch = { equipe1: string; equipe2: string; ftH: number; ftA: number; htH: number | null; htA: number | null; corners: number | null; ligne: number };
 
 export const normaliser = (s: string) =>
   s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
-const SCORE = /^(\d{1,2})\s*[-:]\s*(\d{1,2})(?:\s*[(\[]?\s*(?:mt\s*:?\s*)?(\d{1,2})\s*[-:]\s*(\d{1,2})\s*[)\]]?)?$/i;
+const SCORE = /^(\d{1,2})\s*[-:]\s*(\d{1,2})(?:\s*[(\[]?\s*(?:mt\s*:?\s*)?(\d{1,2})\s*[-:]\s*(\d{1,2})\s*[)\]]?)?(?:\s+c(?:orners?)?\s*:?\s*(\d{1,2}))?$/i;
 
 export function parserResultats(texte: string): { resultats: ResultatMatch[]; erreurs: string[] } {
   const resultats: ResultatMatch[] = [];
@@ -25,7 +26,7 @@ export function parserResultats(texte: string): { resultats: ResultatMatch[]; er
     const ftH = Number(sc[1]), ftA = Number(sc[2]);
     const htH = sc[3] !== undefined ? Number(sc[3]) : null, htA = sc[4] !== undefined ? Number(sc[4]) : null;
     if (htH !== null && htA !== null && (htH > ftH || htA > ftA)) { erreurs.push('Ligne ' + (i + 1) + ' : mi-temps supérieure au score final.'); return; }
-    resultats.push({ equipe1: equipes[0], equipe2: equipes[1], ftH, ftA, htH, htA, ligne: i + 1 });
+    resultats.push({ equipe1: equipes[0], equipe2: equipes[1], ftH, ftA, htH, htA, corners: sc[5] !== undefined ? Number(sc[5]) : null, ligne: i + 1 });
   });
   return { resultats, erreurs };
 }

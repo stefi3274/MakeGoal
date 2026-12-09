@@ -6,8 +6,11 @@
 //   Caen - Rodez - 21/11/2026 15:00 - 1.80 3.40 4.50 1X 1.15 +2.5 1.95 -2.5 1.80
 // Après les trois cotes (1, X, 2), des cotes facultatives : 1X, X2, 12 (double chance) et +2.5 / -2.5
 // (plus/moins de buts, toute ligne en .5). Une double chance absente est calculée à partir du 1X2.
+// Autres paris, créés en même temps que le match : GG / NG (les deux équipes marquent oui / non),
+// E1+1.5 / E1-1.5 / E2+0.5 ... (buts d'une équipe), C+9.5 / C-9.5 (total de corners).
+//   Caen - Rodez - 21/11/2026 15:00 - 1.80 3.40 4.50 +1.5 1.30 -1.5 3.20 GG 1.85 NG 1.90 E1+1.5 1.95 E2-1.5 1.40 C+9.5 1.85 C-9.5 1.95
 
-export type CotesLot = { c1: number; cx: number; c2: number; dc1x?: number; dcx2?: number; dc12?: number; ou: { sens: 'over' | 'under'; ligne: string; cote: number }[] };
+export type CotesLot = { c1: number; cx: number; c2: number; dc1x?: number; dcx2?: number; dc12?: number; ou: { sens: 'over' | 'under'; ligne: string; cote: number }[]; autres?: { marche: 'corners' | 'but_equipe' | 'btts'; choix: string; cote: number }[] };
 export type MatchLot = { competition: string; equipe1: string; equipe2: string; date_match: string; cotes: CotesLot };
 export type ResultatLot = { matchs: MatchLot[]; erreurs: string[] };
 
@@ -64,11 +67,19 @@ export function parserLotCaisse(texte: string, fuseau: Fuseau, maintenant: numbe
     for (let i = 3; i < tok.length; i += 2) {
       const cle = tok[i].toUpperCase(), v = nombre(tok[i + 1] || '');
       const mou = /^([+-])(\d{1,2}\.5)$/.exec(tok[i]);
+      const meq = /^E([12])([+-])(\d{1,2}\.5)$/.exec(cle), mco = /^C([+-])(\d{1,2}\.5)$/.exec(cle);
+      if (v !== null && (cle === 'GG' || cle === 'NG' || meq || mco)) {
+        const autres = (cotes.autres = cotes.autres || []);
+        if (cle === 'GG' || cle === 'NG') autres.push({ marche: 'btts', choix: cle === 'GG' ? 'oui' : 'non', cote: v });
+        else if (meq) autres.push({ marche: 'but_equipe', choix: meq[1] + '_' + (meq[2] === '+' ? 'over' : 'under') + '_' + meq[3], cote: v });
+        else if (mco) autres.push({ marche: 'corners', choix: (mco[1] === '+' ? 'over' : 'under') + '_' + mco[2], cote: v });
+        continue;
+      }
       if (v === null || !(cle === '1X' || cle === 'X2' || cle === '12' || mou)) { ok = false; break; }
       if (cle === '1X') cotes.dc1x = v; else if (cle === 'X2') cotes.dcx2 = v; else if (cle === '12') cotes.dc12 = v;
       else if (mou) cotes.ou.push({ sens: mou[1] === '+' ? 'over' : 'under', ligne: mou[2], cote: v });
     }
-    if (!ok) { erreurs.push(ligne + '  → cote facultative illisible (1X, X2, 12, +2.5, -2.5 suivis d\'une cote)'); continue; }
+    if (!ok) { erreurs.push(ligne + '  → cote facultative illisible (1X, X2, 12, +1.5, -1.5, GG, NG, E1+1.5, C+9.5 ... suivis d\'une cote)'); continue; }
     matchs.push({ competition, equipe1, equipe2, date_match: date, cotes });
   }
   return { matchs, erreurs };
@@ -76,13 +87,14 @@ export function parserLotCaisse(texte: string, fuseau: Fuseau, maintenant: numbe
 
 // Offres à créer pour un match collé (double chance calculée si non fournie).
 const dcCalc = (a: number, b: number) => Math.max(1.01, Math.round((1 / (1 / a + 1 / b)) * 100) / 100);
-export function offresDuLot(c: CotesLot): { marche: '1x2' | 'dc' | 'ou'; choix: string; cote: number }[] {
+export function offresDuLot(c: CotesLot): { marche: '1x2' | 'dc' | 'ou' | 'corners' | 'but_equipe' | 'btts'; choix: string; cote: number }[] {
   return [
     { marche: '1x2', choix: '1', cote: c.c1 }, { marche: '1x2', choix: 'X', cote: c.cx }, { marche: '1x2', choix: '2', cote: c.c2 },
     { marche: 'dc', choix: '1X', cote: c.dc1x ?? dcCalc(c.c1, c.cx) },
     { marche: 'dc', choix: 'X2', cote: c.dcx2 ?? dcCalc(c.cx, c.c2) },
     { marche: 'dc', choix: '12', cote: c.dc12 ?? dcCalc(c.c1, c.c2) },
-    ...c.ou.map(o => ({ marche: 'ou' as const, choix: o.sens + '_' + o.ligne, cote: o.cote }))
+    ...c.ou.map(o => ({ marche: 'ou' as const, choix: o.sens + '_' + o.ligne, cote: o.cote })),
+    ...(c.autres || [])
   ];
 }
 
@@ -95,7 +107,7 @@ export const matchVisibleCaisse = (dateMatch: string, maintenant: number = Date.
 // renvoie les offres à créer (1X2, double chance calculée, plus/moins 2.5 si présents), ou [] si les cotes sont absentes ou invalides.
 export type MatchAvecCotes = { cote_1: number | null; cote_x: number | null; cote_2: number | null; cote_plus2_5?: number | null; cote_moins2_5?: number | null };
 const coteValide = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 1.01 && n <= 1000;
-export function offresDepuisMatch(m: MatchAvecCotes): { marche: '1x2' | 'dc' | 'ou'; choix: string; cote: number }[] {
+export function offresDepuisMatch(m: MatchAvecCotes): ReturnType<typeof offresDuLot> {
   const c1 = m.cote_1 === null ? null : Number(m.cote_1), cx = m.cote_x === null ? null : Number(m.cote_x), c2 = m.cote_2 === null ? null : Number(m.cote_2);
   if (!coteValide(c1) || !coteValide(cx) || !coteValide(c2)) return [];
   const ou: CotesLot['ou'] = [];

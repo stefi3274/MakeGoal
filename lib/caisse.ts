@@ -2,10 +2,10 @@
 // PARIS EN CAISSE : règles pures (sans accès base), utilisées par les routes serveur et les pages.
 // ============================================================
 
-export type Marche = '1x2' | 'dc' | 'mt_1x2' | 'mt_dc' | 'une_mt' | 'ou' | 'combo' | 'buteur' | 'premier_buteur' | 'qualif';
+export type Marche = '1x2' | 'dc' | 'mt_1x2' | 'mt_dc' | 'une_mt' | 'ou' | 'corners' | 'but_equipe' | 'btts' | 'combo' | 'buteur' | 'premier_buteur' | 'qualif';
 export type Resultat = 'gagne' | 'perdu' | 'annule';
 export type Leg = { marche: Marche; choix: string };
-export type Contexte = { ftH: number | null; ftA: number | null; htH: number | null; htA: number | null };
+export type Contexte = { ftH: number | null; ftA: number | null; htH: number | null; htA: number | null; corners?: number | null };
 
 // Limites de la caisse (à ajuster ici).
 export const MISE_MIN = 25;
@@ -24,6 +24,9 @@ export const MARCHES: Record<Marche, { label: string; auto: boolean }> = {
   mt_dc: { label: 'Mi-temps : double chance', auto: true },
   une_mt: { label: 'Gagne au moins une mi-temps', auto: true },
   ou: { label: 'Plus / Moins de buts', auto: true },
+  corners: { label: 'Corners : plus / moins', auto: true },
+  but_equipe: { label: 'Buts d\'une équipe : plus / moins', auto: true },
+  btts: { label: 'Les deux équipes marquent', auto: true },
   combo: { label: 'Combo', auto: true },
   buteur: { label: 'Buteur (marque dans le match)', auto: false },
   premier_buteur: { label: 'Premier buteur', auto: false },
@@ -38,7 +41,9 @@ export function choixValide(marche: Marche, choix: string): boolean {
     case '1x2': case 'mt_1x2': return CHOIX_1X2.includes(choix);
     case 'dc': case 'mt_dc': return CHOIX_DC.includes(choix);
     case 'une_mt': case 'qualif': return choix === '1' || choix === '2';
-    case 'ou': return /^(over|under)_\d{1,2}\.5$/.test(choix);
+    case 'ou': case 'corners': return /^(over|under)_\d{1,2}\.5$/.test(choix);
+    case 'but_equipe': return /^[12]_(over|under)_\d{1,2}\.5$/.test(choix);
+    case 'btts': return choix === 'oui' || choix === 'non';
     case 'buteur': case 'premier_buteur': return choix.trim().length >= 2 && choix.length <= 60;
     case 'combo': return choix.trim().length >= 2 && choix.length <= 80;
     default: return false;
@@ -85,9 +90,34 @@ export function resultatAuto(marche: Marche, choix: string, ctx: Contexte, legs?
       const total = (ftH as number) + (ftA as number), ligne = parseFloat(m[2]);
       return gagnePerdu(m[1] === 'over' ? total > ligne : total < ligne);
     }
+    case 'corners': {
+      const c = ctx.corners;
+      if (c === null || c === undefined) return null;
+      const m = /^(over|under)_(\d{1,2}\.5)$/.exec(choix);
+      if (!m) return null;
+      return gagnePerdu(m[1] === 'over' ? c > parseFloat(m[2]) : c < parseFloat(m[2]));
+    }
+    case 'but_equipe': {
+      if (!ft) return null;
+      const m = /^([12])_(over|under)_(\d{1,2}\.5)$/.exec(choix);
+      if (!m) return null;
+      const buts = m[1] === '1' ? (ftH as number) : (ftA as number), ligne = parseFloat(m[3]);
+      return gagnePerdu(m[2] === 'over' ? buts > ligne : buts < ligne);
+    }
+    case 'btts': {
+      if (!ft) return null;
+      if (choix !== 'oui' && choix !== 'non') return null;
+      const les2 = (ftH as number) > 0 && (ftA as number) > 0;
+      return gagnePerdu(choix === 'oui' ? les2 : !les2);
+    }
     case 'combo': {
       if (!legs || legs.length < 2) return null;
       let tout = true;
+      // une jambe déjà perdue suffit à perdre le combo, même si une autre n'est pas encore réglable
+      for (const l of legs) {
+        if (l.marche === 'combo' || !MARCHES[l.marche]?.auto) return null;
+        if (resultatAuto(l.marche, l.choix, ctx) === 'perdu') return 'perdu';
+      }
       for (const l of legs) {
         if (l.marche === 'combo' || !MARCHES[l.marche]?.auto) return null;
         const r = resultatAuto(l.marche, l.choix, ctx);
@@ -111,6 +141,9 @@ export function libelleOffre(marche: Marche, choix: string, e1: string, e2: stri
     case 'mt_dc': return 'Mi-temps double chance : ' + dc(choix);
     case 'une_mt': return nom(choix) + ' gagne au moins une mi-temps';
     case 'ou': { const [s, l] = choix.split('_'); return (s === 'over' ? 'Plus de ' : 'Moins de ') + l + ' buts'; }
+    case 'corners': { const [s, l] = choix.split('_'); return (s === 'over' ? 'Plus de ' : 'Moins de ') + l + ' corners'; }
+    case 'but_equipe': { const [t, s, l] = choix.split('_'); return (s === 'over' ? 'Plus de ' : 'Moins de ') + l + ' buts pour ' + (t === '1' ? e1 : e2); }
+    case 'btts': return 'Les deux équipes marquent : ' + (choix === 'oui' ? 'Oui' : 'Non');
     case 'buteur': return 'Buteur : ' + choix.trim();
     case 'premier_buteur': return 'Premier buteur : ' + choix.trim();
     case 'qualif': return 'Qualification : ' + nom(choix);

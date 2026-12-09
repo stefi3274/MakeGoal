@@ -11,7 +11,7 @@ type LigneV = { id: string; match_libelle: string; date_match: string; libelle: 
 type TicketV = { id: string; numero: number; mise: number; cote_totale: number; gain_potentiel: number; statut: string; gain_final: number | null; created_at: string };
 
 const VIOLET = '#bf00ff';
-const MARCHES_ORDRE: Marche[] = ['1x2', 'dc', 'mt_1x2', 'mt_dc', 'une_mt', 'ou', 'combo', 'buteur', 'premier_buteur', 'qualif'];
+const MARCHES_ORDRE: Marche[] = ['1x2', 'dc', 'mt_1x2', 'mt_dc', 'une_mt', 'ou', 'btts', 'but_equipe', 'corners', 'combo', 'buteur', 'premier_buteur', 'qualif'];
 const heureHaiti = (iso: string) => new Date(iso).toLocaleString('fr-FR', { timeZone: 'America/Port-au-Prince', weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 const fmt = (n: number) => n.toLocaleString('fr-FR', { maximumFractionDigits: 2 });
 const bouton = (bg: string, plein = false) => ({ padding: '12px 18px', borderRadius: '12px', border: 'none', cursor: 'pointer', fontWeight: 800, fontSize: '14px', background: bg, color: '#fff', width: plein ? '100%' : undefined });

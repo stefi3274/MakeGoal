@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from '../../../lib/supabase';
 import AdminAuth from '../../../components/AdminAuth';
 import { parserResultats } from '../../../lib/caisseResultats';
+import { CLES_SPORT_SCORES } from '../../../lib/scoresApi';
 import { parserLotCaisse, type Fuseau } from '../../../lib/caisseLot';
 import { MARCHES, libelleCombo, numeroAffiche, type Marche, type Leg } from '../../../lib/caisse';
 
@@ -12,10 +13,12 @@ type TicketRow = { id: string; numero: number; mise: number; cote_totale: number
 type Rapport = { nombre: number; encaisse: number; paye: number; aPayer: number; enAttente: number };
 
 const VIOLET = '#bf00ff';
-const MARCHES_ORDRE: Marche[] = ['1x2', 'dc', 'mt_1x2', 'mt_dc', 'une_mt', 'ou', 'combo', 'buteur', 'premier_buteur', 'qualif'];
-const CHOIX_FIXES: Partial<Record<Marche, string[]>> = { '1x2': ['1', 'X', '2'], mt_1x2: ['1', 'X', '2'], dc: ['1X', 'X2', '12'], mt_dc: ['1X', 'X2', '12'], une_mt: ['1', '2'], qualif: ['1', '2'] };
-const MARCHES_JAMBES: Marche[] = ['1x2', 'dc', 'mt_1x2', 'mt_dc', 'une_mt', 'ou'];
+const MARCHES_ORDRE: Marche[] = ['1x2', 'dc', 'mt_1x2', 'mt_dc', 'une_mt', 'ou', 'btts', 'but_equipe', 'corners', 'combo', 'buteur', 'premier_buteur', 'qualif'];
+const CHOIX_FIXES: Partial<Record<Marche, string[]>> = { '1x2': ['1', 'X', '2'], mt_1x2: ['1', 'X', '2'], dc: ['1X', 'X2', '12'], mt_dc: ['1X', 'X2', '12'], une_mt: ['1', '2'], btts: ['oui', 'non'], qualif: ['1', '2'] };
+const MARCHES_JAMBES: Marche[] = ['1x2', 'dc', 'mt_1x2', 'mt_dc', 'une_mt', 'ou', 'btts'];
 const LIGNES = ['0.5', '1.5', '2.5', '3.5', '4.5', '5.5'];
+const LIGNES_EQUIPE = ['0.5', '1.5', '2.5', '3.5'];
+const LIGNES_CORNERS = ['6.5', '7.5', '8.5', '9.5', '10.5', '11.5', '12.5', '13.5'];
 
 const inputStyle = { padding: '10px', borderRadius: '8px', border: '1px solid #333', background: '#222', color: '#fff', fontSize: '14px', boxSizing: 'border-box' as const };
 const bouton = (bg: string) => ({ padding: '8px 14px', borderRadius: '999px', border: 'none', cursor: 'pointer', fontWeight: 700, fontSize: '12px', background: bg, color: '#fff', whiteSpace: 'nowrap' as const });
@@ -26,7 +29,7 @@ export default function AdminMarches() {
   const [vue, setVue] = useState<'offres' | 'lot' | 'resultats' | 'rapport' | 'caissiers' | 'journal'>('offres');
   const [matchs, setMatchs] = useState<MatchLite[]>([]);
   const [matchId, setMatchId] = useState('');
-  const [match, setMatch] = useState<(MatchLite & { score_home: number | null; score_away: number | null; score_mt_home: number | null; score_mt_away: number | null }) | null>(null);
+  const [match, setMatch] = useState<(MatchLite & { score_home: number | null; score_away: number | null; score_mt_home: number | null; score_mt_away: number | null; corners?: number | null }) | null>(null);
   const [offres, setOffres] = useState<Offre[]>([]);
   const [cotes, setCotes] = useState<Record<string, string>>({});
   const [message, setMessage] = useState('');
@@ -37,13 +40,14 @@ export default function AdminMarches() {
   const [choix, setChoix] = useState('1');
   const [sens, setSens] = useState<'over' | 'under'>('over');
   const [ligne, setLigne] = useState('2.5');
+  const [equipeBut, setEquipeBut] = useState<'1' | '2'>('1');
   const [nom, setNom] = useState('');
   const [cote, setCote] = useState('');
   const [libelle, setLibelle] = useState('');
   const [jambes, setJambes] = useState<Leg[]>([{ marche: '1x2', choix: '2' }, { marche: 'ou', choix: 'over_1.5' }]);
 
   // règlement
-  const [sc, setSc] = useState({ ftH: '', ftA: '', htH: '', htA: '' });
+  const [sc, setSc] = useState({ ftH: '', ftA: '', htH: '', htA: '', corners: '' });
 
   // collage en lot
   const [texteLot, setTexteLot] = useState('');
@@ -91,6 +95,17 @@ export default function AdminMarches() {
   const chargerGagnants = async () => {
     try { const j = await appeler({ action: 'gagnants' }); setGagnants(j.gagnants); setTotalGagnants(j.total); } catch (e) { setMessage('❌ ' + (e as Error).message); }
   };
+  const [champApi, setChampApi] = useState('France');
+  const recupererScores = async () => {
+    setOccupe(true); setMessage(''); setRapportRes([]);
+    try {
+      const j = await appeler({ action: 'scores_api', championnat: champApi });
+      setRapportRes(j.rapport || []);
+      setMessage('✅ ' + j.termines + ' match(s) terminé(s) trouvé(s), ' + j.offresReglees + ' offre(s) et ' + j.ticketsMisAJour + ' ticket(s) mis à jour.');
+      chargerGagnants();
+    } catch (e) { setMessage('❌ ' + (e as Error).message); }
+    setOccupe(false);
+  };
   const importerResultats = async () => {
     setOccupe(true); setMessage(''); setRapportRes([]);
     try {
@@ -125,7 +140,7 @@ export default function AdminMarches() {
       const j = await appeler({ action: 'lister', matchId: id });
       setMatch(j.match); setOffres(j.offres);
       setCotes(Object.fromEntries((j.offres as Offre[]).map(o => [o.id, String(o.cote)])));
-      setSc({ ftH: j.match.score_home ?? '', ftA: j.match.score_away ?? '', htH: j.match.score_mt_home ?? '', htA: j.match.score_mt_away ?? '' } as never);
+      setSc({ ftH: j.match.score_home ?? '', ftA: j.match.score_away ?? '', htH: j.match.score_mt_home ?? '', htA: j.match.score_mt_away ?? '', corners: j.match.corners ?? '' } as never);
     } catch (e) { setMessage('❌ ' + (e as Error).message); }
   };
   useEffect(() => { charger(matchId); }, [matchId]);
@@ -137,7 +152,7 @@ export default function AdminMarches() {
     setOccupe(false);
   };
 
-  const choixCourant = () => marche === 'ou' ? sens + '_' + ligne : marche === 'combo' ? jambes.map(l => l.marche + '-' + l.choix).join('+') : (CHOIX_FIXES[marche] ? choix : nom.trim());
+  const choixCourant = () => marche === 'ou' || marche === 'corners' ? sens + '_' + ligne : marche === 'but_equipe' ? equipeBut + '_' + sens + '_' + ligne : marche === 'combo' ? jambes.map(l => l.marche + '-' + l.choix).join('+') : (CHOIX_FIXES[marche] ? choix : nom.trim());
 
   const ajouter = () => {
     if (!matchId) return;
@@ -189,13 +204,16 @@ export default function AdminMarches() {
                 <section style={{ background: '#1a1a1a', border: '1px solid #2a2a2a', borderRadius: '12px', padding: '16px', marginBottom: '20px' }}>
                   <p style={{ margin: '0 0 10px', fontWeight: 800, fontSize: '14px' }}>➕ Ajouter / modifier une offre</p>
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <select value={marche} onChange={e => { const m = e.target.value as Marche; setMarche(m); setChoix(CHOIX_FIXES[m]?.[0] || ''); }} style={inputStyle}>
+                    <select value={marche} onChange={e => { const m = e.target.value as Marche; setMarche(m); setChoix(CHOIX_FIXES[m]?.[0] || ''); if (m === 'corners') setLigne('9.5'); else if (m === 'but_equipe') setLigne('1.5'); else if (m === 'ou') setLigne('2.5'); }} style={inputStyle}>
                       {MARCHES_ORDRE.map(m => <option key={m} value={m}>{MARCHES[m].label}</option>)}
                     </select>
                     {CHOIX_FIXES[marche] && <select value={choix} onChange={e => setChoix(e.target.value)} style={inputStyle}>{CHOIX_FIXES[marche]!.map(c => <option key={c} value={c}>{c === '1' ? '1 (' + match.equipe1 + ')' : c === '2' ? '2 (' + match.equipe2 + ')' : c}</option>)}</select>}
-                    {marche === 'ou' && (<>
+                    {marche === 'but_equipe' && (
+                      <select value={equipeBut} onChange={e => setEquipeBut(e.target.value as '1' | '2')} style={inputStyle}><option value="1">{match.equipe1}</option><option value="2">{match.equipe2}</option></select>
+                    )}
+                    {(marche === 'ou' || marche === 'corners' || marche === 'but_equipe') && (<>
                       <select value={sens} onChange={e => setSens(e.target.value as 'over' | 'under')} style={inputStyle}><option value="over">Plus de</option><option value="under">Moins de</option></select>
-                      <select value={ligne} onChange={e => setLigne(e.target.value)} style={inputStyle}>{LIGNES.map(l => <option key={l} value={l}>{l}</option>)}</select>
+                      <select value={ligne} onChange={e => setLigne(e.target.value)} style={inputStyle}>{(marche === 'corners' ? LIGNES_CORNERS : marche === 'but_equipe' ? LIGNES_EQUIPE : LIGNES).map(l => <option key={l} value={l}>{l}</option>)}</select>
                     </>)}
                     {(marche === 'buteur' || marche === 'premier_buteur') && <input value={nom} onChange={e => setNom(e.target.value)} placeholder="Nom du joueur" style={inputStyle} />}
                     <input value={cote} onChange={e => setCote(e.target.value)} placeholder="Cote (ex 2.35)" inputMode="decimal" style={{ ...inputStyle, width: '110px' }} />
@@ -244,7 +262,7 @@ export default function AdminMarches() {
                 {/* Règlement par score */}
                 <section style={{ background: '#1a1a1a', border: '1px solid #2a2a2a', borderRadius: '12px', padding: '16px', marginTop: '20px' }}>
                   <p style={{ margin: '0 0 4px', fontWeight: 800, fontSize: '14px' }}>🏁 Règlement par le score</p>
-                  <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#9ca3af' }}>Règle d'un coup 1X2, double chance, mi-temps, plus/moins et combos, et met à jour les tickets. Buteurs et qualification se règlent à la main ci-dessus.</p>
+                  <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#9ca3af' }}>Règle d'un coup 1X2, double chance, mi-temps, plus/moins, les deux marquent, buts par équipe, corners (si le total est saisi) et combos, et met à jour les tickets. Buteurs et qualification se règlent à la main ci-dessus.</p>
                   <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                     <span style={{ fontSize: '12px', width: '90px' }}>Score final</span>
                     <input value={sc.ftH} onChange={e => setSc(s => ({ ...s, ftH: e.target.value }))} inputMode="numeric" style={{ ...inputStyle, width: '60px' }} /><span>-</span>
@@ -252,6 +270,8 @@ export default function AdminMarches() {
                     <span style={{ fontSize: '12px', width: '90px', marginLeft: '12px' }}>Mi-temps</span>
                     <input value={sc.htH} onChange={e => setSc(s => ({ ...s, htH: e.target.value }))} inputMode="numeric" style={{ ...inputStyle, width: '60px' }} /><span>-</span>
                     <input value={sc.htA} onChange={e => setSc(s => ({ ...s, htA: e.target.value }))} inputMode="numeric" style={{ ...inputStyle, width: '60px' }} />
+                    <span style={{ fontSize: '12px', marginLeft: '12px' }}>Corners (total)</span>
+                    <input value={sc.corners} onChange={e => setSc(s => ({ ...s, corners: e.target.value }))} inputMode="numeric" placeholder="ex 11" style={{ ...inputStyle, width: '70px' }} />
                     <button disabled={occupe} onClick={() => { if (confirm('Régler ' + match.equipe1 + ' ' + sc.ftH + '-' + sc.ftA + ' ' + match.equipe2 + ' (mi-temps ' + (sc.htH || '?') + '-' + (sc.htA || '?') + ') ?')) exec({ action: 'regler_match', matchId, ...sc }, j => j.offresReglees + ' offre(s) réglée(s), ' + j.ticketsMisAJour + ' ticket(s) mis à jour.'); }} style={bouton(VIOLET)}>Régler le match</button>
                   </div>
                 </section>
@@ -265,7 +285,7 @@ export default function AdminMarches() {
             <p style={{ margin: '0 0 6px', fontWeight: 800, fontSize: '14px' }}>📋 Coller des matchs avec leurs cotes</p>
             <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#9ca3af', lineHeight: 1.6 }}>
               Une ligne d'en-tête avec la compétition, puis un match par ligne : <b>Équipe1 - Équipe2 - date - cote1 coteN cote2</b>.<br />
-              Facultatif après les 3 cotes : <b>1X</b>, <b>X2</b>, <b>12</b>, <b>+2.5</b>, <b>-2.5</b> suivis de leur cote (la double chance absente est calculée). Date : AAAA-MM-JJ HH:MM ou JJ/MM/AAAA HH:MM.<br />
+              Facultatif après les 3 cotes : <b>1X</b>, <b>X2</b>, <b>12</b>, <b>+2.5</b>, <b>-2.5</b> suivis de leur cote (la double chance absente est calculée). Autres paris créés avec le match : <b>+1.5</b> / <b>-1.5</b>, <b>GG</b> / <b>NG</b> (les deux marquent oui / non), <b>E1+1.5</b> / <b>E2-1.5</b> (buts d'une équipe), <b>C+9.5</b> / <b>C-9.5</b> (corners). Date : AAAA-MM-JJ HH:MM ou JJ/MM/AAAA HH:MM.<br />
               Les matchs déjà existants (mêmes équipes, même date) voient simplement leurs cotes mises à jour. Un match disparaît de cette liste 3 jours après son coup d'envoi.
             </p>
             <div style={{ display: 'flex', gap: '8px', marginBottom: '10px', alignItems: 'center' }}>
@@ -289,9 +309,21 @@ export default function AdminMarches() {
         {vue === 'resultats' && (
           <>
             <section style={{ background: '#1a1a1a', border: '1px solid #2a2a2a', borderRadius: '12px', padding: '16px', marginBottom: '16px' }}>
+              <p style={{ margin: '0 0 6px', fontWeight: 800, fontSize: '14px' }}>📡 Récupérer les scores finaux (automatique)</p>
+              <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#9ca3af', lineHeight: 1.6 }}>
+                Va chercher les scores finis des 3 derniers jours chez The Odds API (2 crédits par clic) et règle 1X2, double chance, plus/moins, les deux marquent et buts par équipe. Mi-temps et corners ne sont pas fournis : saisissez-les au match ou en collage ci-dessous.
+              </p>
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                <select value={champApi} onChange={e => setChampApi(e.target.value)} style={inputStyle}>{Object.keys(CLES_SPORT_SCORES).map(c => <option key={c} value={c}>{c}</option>)}</select>
+                <button disabled={occupe} onClick={recupererScores} style={bouton(VIOLET)}>{occupe ? '⏳ ...' : '📡 Récupérer et régler'}</button>
+              </div>
+            </section>
+
+            <section style={{ background: '#1a1a1a', border: '1px solid #2a2a2a', borderRadius: '12px', padding: '16px', marginBottom: '16px' }}>
               <p style={{ margin: '0 0 6px', fontWeight: 800, fontSize: '14px' }}>🏁 Coller les résultats</p>
               <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#9ca3af', lineHeight: 1.6 }}>
                 Un match par ligne : <b>Équipe1 - Équipe2 - score final (mi-temps)</b>, par exemple <b>Auxerre - Metz - 2-1 (1-0)</b>.<br />
+                Pour les paris corners, ajoutez le total à la fin : <b>Auxerre - Metz - 2-1 (1-0) c11</b>.<br />
                 La mi-temps est facultative, mais nécessaire pour régler les paris mi-temps. Les noms doivent correspondre à ceux des matchs créés (accents et majuscules sans importance).
                 Les paris Buteurs et Qualification se règlent à la main dans l'onglet Marchés.
               </p>
@@ -299,7 +331,7 @@ export default function AdminMarches() {
               {apercuRes && (
                 <div style={{ fontSize: '12px', marginBottom: '10px' }}>
                   <div style={{ color: '#4ade80', marginBottom: '4px' }}>{apercuRes.resultats.length} résultat(s) reconnu(s)</div>
-                  {apercuRes.resultats.map((r, i) => <div key={i} style={{ color: '#d1d5db' }}>{r.equipe1} {r.ftH}-{r.ftA} {r.equipe2}{r.htH !== null ? ' (mi-temps ' + r.htH + '-' + r.htA + ')' : ''}</div>)}
+                  {apercuRes.resultats.map((r, i) => <div key={i} style={{ color: '#d1d5db' }}>{r.equipe1} {r.ftH}-{r.ftA} {r.equipe2}{r.htH !== null ? ' (mi-temps ' + r.htH + '-' + r.htA + ')' : ''}{r.corners !== null ? ' · ' + r.corners + ' corners' : ''}</div>)}
                   {apercuRes.erreurs.map((e, i) => <div key={i} style={{ color: '#f87171' }}>⚠ {e}</div>)}
                 </div>
               )}

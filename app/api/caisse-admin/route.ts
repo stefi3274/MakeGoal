@@ -3,15 +3,16 @@ import { parserLotCaisse, offresDuLot, matchVisibleCaisse, type Fuseau } from '.
 import { limiteAdminCaisse, verifierLimite } from '../../../lib/rateLimit';
 import { parserResultats, trouverMatch } from '../../../lib/caisseResultats';
 import { VALIDITE_JOURS } from '../../../lib/caisse';
+import { CLES_SPORT_SCORES, scoresTermines, trouverLocal } from '../../../lib/scoresApi';
 import { MARCHES, choixValide, libelleOffre, libelleCombo, resultatAuto, type Marche, type Leg, type Resultat } from '../../../lib/caisse';
 
 type OffreIn = { marche: Marche; choix: string; cote: number; actif?: boolean; libelle?: string; legs?: Leg[] | null };
-type Match = { id: string; equipe1: string; equipe2: string; date_match: string; cote_1: number | null; cote_x: number | null; cote_2: number | null; cote_plus2_5?: number | null; cote_moins2_5?: number | null; score_home: number | null; score_away: number | null; score_mt_home: number | null; score_mt_away: number | null };
+type Match = { id: string; equipe1: string; equipe2: string; date_match: string; cote_1: number | null; cote_x: number | null; cote_2: number | null; cote_plus2_5?: number | null; cote_moins2_5?: number | null; score_home: number | null; score_away: number | null; score_mt_home: number | null; score_mt_away: number | null; corners?: number | null };
 
 const dc = (a: number, b: number) => Math.round((1 / (1 / a + 1 / b)) * 100) / 100;
 const entier = (v: unknown) => (v === null || v === '' || v === undefined ? null : Number.isInteger(Number(v)) && Number(v) >= 0 && Number(v) <= 99 ? Number(v) : NaN);
 
-const ACTIONS_JOURNALISEES = new Set(['sauver', 'activer', 'supprimer', 'regler_match', 'resultat_offre', 'annuler_ticket', 'importer_lot', 'resultats_lot', 'caissier_ajouter', 'caissier_retirer']);
+const ACTIONS_JOURNALISEES = new Set(['sauver', 'activer', 'supprimer', 'regler_match', 'resultat_offre', 'annuler_ticket', 'importer_lot', 'resultats_lot', 'scores_api', 'caissier_ajouter', 'caissier_retirer']);
 
 export async function POST(request: Request) {
   const copie = request.clone();
@@ -43,11 +44,11 @@ async function traiterAdmin(request: Request): Promise<Response> {
   };
 
   // Enregistre les scores d'un match, règle les offres automatiques et recalcule les tickets touchés.
-  const appliquerScore = async (m: Match, ftH: number | null, ftA: number | null, htH: number | null, htA: number | null) => {
-    const { error: errM } = await supabaseAdmin.from('matchs').update({ score_home: ftH, score_away: ftA, score_mt_home: htH, score_mt_away: htA } as never).eq('id', m.id);
+  const appliquerScore = async (m: Match, ftH: number | null, ftA: number | null, htH: number | null, htA: number | null, corners: number | null = null) => {
+    const { error: errM } = await supabaseAdmin.from('matchs').update({ score_home: ftH, score_away: ftA, score_mt_home: htH, score_mt_away: htA, corners } as never).eq('id', m.id);
     if (errM) return { erreur: errM.message, offresReglees: 0, ticketsMisAJour: 0 };
     const { data: offres } = await supabaseAdmin.from('paris_offres').select('id, marche, choix, legs, resultat').eq('match_id', m.id);
-    const ctx = { ftH, ftA, htH, htA };
+    const ctx = { ftH, ftA, htH, htA, corners };
     const modifies: string[] = [];
     for (const o of (offres || []) as { id: string; marche: Marche; choix: string; legs: Leg[] | null; resultat: Resultat | null }[]) {
       if (!MARCHES[o.marche].auto) continue;
@@ -148,11 +149,11 @@ async function traiterAdmin(request: Request): Promise<Response> {
     case 'regler_match': {
       const m = await charger(b.matchId);
       if (!m) return Response.json({ error: 'Match introuvable.' }, { status: 404 });
-      const ftH = entier(b.ftH), ftA = entier(b.ftA), htH = entier(b.htH), htA = entier(b.htA);
-      if ([ftH, ftA, htH, htA].some(v => typeof v === 'number' && Number.isNaN(v))) return Response.json({ error: 'Scores : entiers de 0 à 99.' }, { status: 400 });
+      const ftH = entier(b.ftH), ftA = entier(b.ftA), htH = entier(b.htH), htA = entier(b.htA), corners = entier(b.corners);
+      if ([ftH, ftA, htH, htA, corners].some(v => typeof v === 'number' && Number.isNaN(v))) return Response.json({ error: 'Scores : entiers de 0 à 99.' }, { status: 400 });
       if ((ftH === null) !== (ftA === null) || (htH === null) !== (htA === null)) return Response.json({ error: 'Saisissez les deux scores de chaque période.' }, { status: 400 });
       if (ftH !== null && htH !== null && ((htH as number) > (ftH as number) || (htA as number) > (ftA as number))) return Response.json({ error: 'Score mi-temps supérieur au score final : incohérent.' }, { status: 400 });
-      const r = await appliquerScore(m, ftH as number | null, ftA as number | null, htH as number | null, htA as number | null);
+      const r = await appliquerScore(m, ftH as number | null, ftA as number | null, htH as number | null, htA as number | null, corners as number | null);
       if (r.erreur) return Response.json({ error: r.erreur }, { status: 500 });
       return Response.json({ ok: true, offresReglees: r.offresReglees, ticketsMisAJour: r.ticketsMisAJour });
     }
@@ -186,12 +187,44 @@ async function traiterAdmin(request: Request): Promise<Response> {
         // Mi-temps absente du collage : on garde celle déjà saisie, s'il y en a une.
         const htH = h1 !== null ? h1 : m.score_mt_home, htA = h2 !== null ? h2 : m.score_mt_away;
         if (htH !== null && htA !== null && (htH > ftH || htA > ftA)) { rapport.push({ ligne: r.ligne, ok: false, texte: nom + ' : mi-temps incohérente avec le score final.' }); continue; }
-        const res = await appliquerScore(m, ftH, ftA, htH, htA);
+        const corn = r.corners !== null ? r.corners : (m.corners ?? null);
+        const res = await appliquerScore(m, ftH, ftA, htH, htA, corn);
         if (res.erreur) { rapport.push({ ligne: r.ligne, ok: false, texte: nom + ' : ' + res.erreur }); continue; }
         offresReglees += res.offresReglees; ticketsMisAJour += res.ticketsMisAJour;
-        rapport.push({ ligne: r.ligne, ok: true, texte: m.equipe1 + ' ' + ftH + '-' + ftA + ' ' + m.equipe2 + (htH !== null ? ' (mi-temps ' + htH + '-' + htA + ')' : '') + (t.inverse ? ' · équipes inversées corrigées' : '') });
+        rapport.push({ ligne: r.ligne, ok: true, texte: m.equipe1 + ' ' + ftH + '-' + ftA + ' ' + m.equipe2 + (htH !== null ? ' (mi-temps ' + htH + '-' + htA + ')' : '') + (corn !== null ? ' · ' + corn + ' corners' : '') + (t.inverse ? ' · équipes inversées corrigées' : '') });
       }
       return Response.json({ ok: true, rapport, erreurs, offresReglees, ticketsMisAJour });
+    }
+
+    // Scores finaux récupérés chez The Odds API (un championnat à la fois : 2 crédits). Mi-temps et corners déjà saisis sont conservés.
+    case 'scores_api': {
+      const cle = typeof b.championnat === 'string' ? CLES_SPORT_SCORES[b.championnat] : undefined;
+      if (!cle) return Response.json({ error: 'Championnat non reconnu.' }, { status: 400 });
+      if (!process.env.THE_ODDS_API_KEY) return Response.json({ error: "La clé THE_ODDS_API_KEY n'est pas configurée sur le serveur." }, { status: 500 });
+      let evs: unknown;
+      try {
+        const rep = await fetch('https://api.the-odds-api.com/v4/sports/' + cle + '/scores/?daysFrom=3&apiKey=' + encodeURIComponent(process.env.THE_ODDS_API_KEY));
+        if (!rep.ok) return Response.json({ error: 'The Odds API a répondu ' + rep.status + ' (scores non disponibles pour ce championnat ou quota atteint).' }, { status: 502 });
+        evs = await rep.json();
+      } catch { return Response.json({ error: 'The Odds API injoignable.' }, { status: 502 }); }
+      const finis = scoresTermines(evs);
+      const depuis = new Date(Date.now() - 5 * 86400000).toISOString();
+      const { data: locaux } = await supabaseAdmin.from('matchs').select('*').eq('sport', 'football').gte('date_match', depuis).lte('date_match', new Date().toISOString()).limit(500);
+      const liste = (locaux || []) as Match[];
+      const rapport: { ligne: number; texte: string; ok: boolean }[] = [];
+      let offresReglees = 0, ticketsMisAJour = 0;
+      for (const [i, s] of finis.entries()) {
+        const nom = s.home + ' - ' + s.away;
+        const m = trouverLocal(liste, s);
+        if (!m) { rapport.push({ ligne: i + 1, ok: false, texte: nom + ' : aucun match correspondant dans le système.' }); continue; }
+        if (m.score_home === s.ftH && m.score_away === s.ftA) { rapport.push({ ligne: i + 1, ok: true, texte: m.equipe1 + ' ' + s.ftH + '-' + s.ftA + ' ' + m.equipe2 + ' : déjà à jour.' }); continue; }
+        const ht = m.score_mt_home !== null && m.score_mt_away !== null && m.score_mt_home <= s.ftH && m.score_mt_away <= s.ftA;
+        const res = await appliquerScore(m, s.ftH, s.ftA, ht ? m.score_mt_home : null, ht ? m.score_mt_away : null, m.corners ?? null);
+        if (res.erreur) { rapport.push({ ligne: i + 1, ok: false, texte: nom + ' : ' + res.erreur }); continue; }
+        offresReglees += res.offresReglees; ticketsMisAJour += res.ticketsMisAJour;
+        rapport.push({ ligne: i + 1, ok: true, texte: m.equipe1 + ' ' + s.ftH + '-' + s.ftA + ' ' + m.equipe2 + (ht ? '' : ' (mi-temps et corners à saisir si des paris les utilisent)') });
+      }
+      return Response.json({ ok: true, rapport, termines: finis.length, offresReglees, ticketsMisAJour });
     }
 
     // Tickets gagnants à payer et total à reverser (expirés signalés).
